@@ -1,0 +1,5 @@
+part_name,part_number,vendor,in_stock_qty,lead_time_days,unit_cost_usd
+Oil Pump Assembly,NT-OP-220,NovaTech Direct,2,5,410.00
+Air Intake Filter,NT-AF-118,NovaTech Direct,14,2,38.50
+Cooling Fan Belt,NT-CFB-045,PlantParts Supply Co.,0,10,22.00
+Main Bearing Set,NT-BRG-310,NovaTech Direct,3,7,265.00

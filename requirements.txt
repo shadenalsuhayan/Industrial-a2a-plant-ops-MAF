@@ -1,0 +1,8 @@
+a2a-sdk
+uvicorn
+starlette
+httpx
+python-dotenv
+litellm
+pandas
+nest_asyncio

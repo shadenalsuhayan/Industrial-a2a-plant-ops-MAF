@@ -1,0 +1,58 @@
+EQUIPMENT MANUAL — INDUSTRIAL AIR COMPRESSOR, MODEL C-12
+Manufacturer: NovaTech Industrial Systems
+Section 7: Fault Code Reference
+
+--------------------------------------------------------------------------------
+FAULT CODE: E12 — Low Oil Pressure
+Description: Oil pressure has dropped below 1.5 bar during operation.
+Likely causes:
+  - Oil level below minimum line
+  - Clogged oil filter
+  - Worn oil pump
+Recommended action:
+  1. Stop the unit immediately. Do not continue running at low oil pressure.
+  2. Check oil level and top up if below minimum.
+  3. Inspect oil filter; replace if clogged.
+  4. If pressure does not recover after refill, the oil pump assembly
+     (Part No. NT-OP-220) likely requires replacement.
+Severity: High — risk of compressor seizure if ignored.
+
+--------------------------------------------------------------------------------
+FAULT CODE: E45 — High Discharge Temperature
+Description: Discharge air temperature has exceeded 115°C, triggering thermal
+protection shutdown.
+Likely causes:
+  - Blocked or dirty air intake filter restricting airflow
+  - Cooling fan malfunction or fan belt failure
+  - Low refrigerant/coolant in the aftercooler circuit
+  - Ambient temperature exceeding rated operating range (45°C max)
+Recommended action:
+  1. Allow unit to cool for at least 30 minutes before inspection.
+  2. Check and clean/replace the air intake filter (Part No. NT-AF-118).
+  3. Inspect the cooling fan and fan belt for wear, cracking, or slippage.
+     If the belt is worn or the fan motor does not spin freely, replace the
+     cooling fan belt (Part No. NT-CFB-045).
+  4. Verify aftercooler coolant level; top up if low.
+  5. If fault recurs after the above checks, escalate to a certified technician
+     for aftercooler inspection.
+Severity: Medium-High — repeated occurrences reduce compressor lifespan and can
+lead to permanent thermal damage.
+
+--------------------------------------------------------------------------------
+FAULT CODE: E08 — Vibration Threshold Exceeded
+Description: Onboard vibration sensor detected levels above the safe operating
+threshold.
+Likely causes:
+  - Loose mounting bolts
+  - Bearing wear
+  - Imbalanced rotating assembly
+Recommended action:
+  1. Stop unit and inspect mounting bolts; torque to spec (45 Nm).
+  2. If vibration persists after re-torquing, bearing wear is likely — replace
+     the main bearing set (Part No. NT-BRG-310).
+Severity: Medium — can escalate to E12 (oil pressure) or mechanical failure if
+left unaddressed.
+
+--------------------------------------------------------------------------------
+General maintenance note: Routine filter and belt inspection every 500 operating
+hours significantly reduces the frequency of E45 and E08 events.
