@@ -39,7 +39,7 @@ class EquipmentAgent:
     def __init__(
         self,
         manual_path: Path = MANUAL_PATH,
-        model: str = "gemini-2.5-flash",
+        model: str = "gemini-3.5-flash",
     ):
         #reads the equipment file into memory once, so we don't have to read it from disk every time we run a diagnosis
         self.manual_text = manual_path.read_text(encoding="utf-8")

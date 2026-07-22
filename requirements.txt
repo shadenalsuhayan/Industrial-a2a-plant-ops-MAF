@@ -1,8 +1,9 @@
-a2a-sdk
+a2a-sdk[http-server]==1.0.3
 uvicorn
 starlette
 httpx
 python-dotenv
-litellm
+google-genai
 pandas
 nest_asyncio
+streamlit

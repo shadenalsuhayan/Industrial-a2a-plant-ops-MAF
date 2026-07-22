@@ -42,7 +42,8 @@ def display_agent_card(card) -> None:
     """Pretty-prints an AgentCard as a small Markdown-style table."""
     print(f"### {esc(card.name)}")
     print(f"- description: {esc(card.description)}")
-    print(f"- url: {card.url}")
+    for iface in card.supported_interfaces:
+        print(f"- interface: {iface.url} ({iface.protocol_binding})")
     print(f"- version: {card.version}")
     skills = getattr(card, "skills", []) or []
     if skills:
