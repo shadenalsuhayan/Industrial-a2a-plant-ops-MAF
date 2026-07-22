@@ -2,6 +2,6 @@ equipment_id,date,fault_code,description,resolution,technician
 C-12,2025-11-03,E45,High discharge temperature - dirty intake filter,Replaced intake filter NT-AF-118,J. Alvarez
 C-12,2026-01-14,E08,Vibration above threshold - loose mounts,Re-torqued mounting bolts to spec,R. Osei
 C-12,2026-03-22,E45,High discharge temperature - worn fan belt,Replaced cooling fan belt NT-CFB-045,J. Alvarez
-C-12,2026-05-30,E12,Low oil pressure - oil below minimum,Topped up oil, filter inspected OK,M. Chen
+C-12,2026-05-30,E12,Low oil pressure - oil below minimum,"Topped up oil, filter inspected OK",M. Chen
 C-07,2026-02-11,E12,Low oil pressure - clogged filter,Replaced oil filter,R. Osei
-C-07,2026-06-02,E45,High discharge temperature - ambient heat wave,Monitored, no part replaced,M. Chen
+C-07,2026-06-02,E45,High discharge temperature - ambient heat wave,"Monitored, no part replaced",M. Chen
