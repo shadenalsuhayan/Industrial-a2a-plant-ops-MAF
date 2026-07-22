@@ -22,6 +22,10 @@ class SupplierPartsAgent:
         part_query can be a part number (e.g. 'NT-CFB-045') or loosely match
         a part name (e.g. 'cooling fan belt').
         """
+        # Search the inventory for a matching part.
+        # A match is found if either:
+        # 1. the part number exactly matches the user's query, OR
+        # 2. the part name contains the user's query (case-insensitive).
         matches = self.inventory[
             self.inventory["part_number"].str.lower().isin([part_query.lower()])
             | self.inventory["part_name"].str.lower().str.contains(part_query.lower(), regex=False)
@@ -29,8 +33,9 @@ class SupplierPartsAgent:
 
         if matches.empty:
             return {"found": False, "summary": f"No supplier record found for '{part_query}'."}
-
+        # takes the first row 
         row = matches.iloc[0]
+        #number of items in stock 
         in_stock = int(row["in_stock_qty"]) > 0
         summary = (
             f"{row['part_name']} ({row['part_number']}) — "

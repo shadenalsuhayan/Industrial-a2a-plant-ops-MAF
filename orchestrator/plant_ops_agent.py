@@ -30,7 +30,7 @@ from a2a.types import AgentCapabilities, AgentCard, AgentSkill, Message, Part, R
 from a2a.utils import new_agent_text_message
 
 from helpers import agent_url, setup_env
-
+#reads .env file to know the ports of the three agents and the orchestrator itself
 setup_env()
 
 

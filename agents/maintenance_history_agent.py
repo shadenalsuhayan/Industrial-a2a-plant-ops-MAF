@@ -19,6 +19,7 @@ class MaintenanceHistoryAgent:
         self.logs = pd.read_csv(logs_path)
 
     def get_history(self, equipment_id: str, fault_code: str | None = None) -> dict:
+        # to get all rows = equipment_id, and optionally filter to a specific fault code
         rows = self.logs[self.logs["equipment_id"] == equipment_id]
         if fault_code:
             filtered = rows[rows["fault_code"] == fault_code]
@@ -34,6 +35,7 @@ class MaintenanceHistoryAgent:
             return {"summary": summary, "occurrences": 0, "last_service_date": None}
 
         occurrences = len(filtered)
+        # order by date and get the last row (most recent)
         last_row = filtered.sort_values("date").iloc[-1]
         summary = (
             f"{equipment_id} has {occurrences} prior occurrence(s)"
