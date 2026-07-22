@@ -10,8 +10,14 @@ an agent that is BOTH
 
 That conditional branching — reading one agent's response before deciding
 whether to call the next — is the real "orchestration" logic, not just fan-out.
+
+PlantOpsAgent — the orchestrator.
+Rewritten for a2a-sdk 1.0.3+: server side uses route builders + plain
+Starlette (like the other three agents); client side uses create_client +
+new_text_message + protobuf Role/SendMessageRequest.
 """
 
+import os
 import re
 import sys
 from pathlib import Path
@@ -20,59 +26,66 @@ sys.path.append(str(Path(__file__).parent.parent))
 
 import httpx
 import uvicorn
-from a2a.client import A2ACardResolver, ClientConfig, ClientFactory
+from a2a.client import A2ACardResolver, ClientConfig, create_client
+from a2a.helpers import new_text_message
 from a2a.server.agent_execution import AgentExecutor, RequestContext
-from a2a.server.apps import A2AStarletteApplication
 from a2a.server.events import EventQueue
 from a2a.server.request_handlers import DefaultRequestHandler
+from a2a.server.routes import create_agent_card_routes, create_jsonrpc_routes
 from a2a.server.tasks import InMemoryTaskStore
-from a2a.types import AgentCapabilities, AgentCard, AgentSkill, Message, Part, Role, TextPart
-from a2a.utils import new_agent_text_message
+from a2a.types import AgentCapabilities, AgentCard, AgentInterface, AgentSkill
+from a2a.types.a2a_pb2 import Role, SendMessageRequest
+from starlette.applications import Starlette
 
 from helpers import agent_url, setup_env
 #reads .env file to know the ports of the three agents and the orchestrator itself
 setup_env()
 
 
+def _extract_text(chunk) -> list[str]:
+    """Pulls plain text out of whatever kind of chunk send_message() yields
+    (a Task, a Message, a status update, or an artifact update)."""
+    texts = []
+    if chunk.HasField("task"):
+        task = chunk.task
+        if task.HasField("status") and task.status.HasField("message"):
+            texts += [p.text for p in task.status.message.parts if p.text]
+        for artifact in task.artifacts:
+            texts += [p.text for p in artifact.parts if p.text]
+    elif chunk.HasField("message"):
+        texts += [p.text for p in chunk.message.parts if p.text]
+    elif chunk.HasField("status_update"):
+        su = chunk.status_update
+        if su.status.HasField("message"):
+            texts += [p.text for p in su.status.message.parts if p.text]
+    elif chunk.HasField("artifact_update"):
+        texts += [p.text for p in chunk.artifact_update.artifact.parts if p.text]
+    return texts
+
+
 async def _call_agent(base_url: str, text: str) -> str:
-    """
-    Generic A2A client call: discover the Agent Card, then send a message.
-    Extracts and returns the plain-text response.
-    """
-    async with httpx.AsyncClient() as httpx_client:
+    """Generic A2A client call: discover the Agent Card, then send a message."""
+    async with httpx.AsyncClient(timeout=60) as httpx_client:
         resolver = A2ACardResolver(httpx_client=httpx_client, base_url=base_url)
         card = await resolver.get_agent_card()
 
-        factory = ClientFactory(config=ClientConfig(streaming=False))
-        client = factory.create(card)
-
-        message = Message(
-            role=Role.user,
-            parts=[Part(root=TextPart(text=text))],
+        client = await create_client(
+            agent=card,
+            client_config=ClientConfig(streaming=False, httpx_client=httpx.AsyncClient(timeout=60)),
         )
 
-        response_text_parts = []
-        async for event in client.send_message(message):
-            # event is either a Message or a (Task, update) tuple depending
-            # on how the remote agent chose to respond — same branching
-            # noted in the client-side lesson.
-            if isinstance(event, tuple):
-                task, _update = event
-                if task.status and task.status.message:
-                    for part in task.status.message.parts:
-                        if hasattr(part.root, "text"):
-                            response_text_parts.append(part.root.text)
-            else:
-                for part in event.parts:
-                    if hasattr(part.root, "text"):
-                        response_text_parts.append(part.root.text)
+        message = new_text_message(text, role=Role.ROLE_USER)
+        request = SendMessageRequest(message=message)
 
-        return "\n".join(response_text_parts) if response_text_parts else "(no response)"
+        collected = []
+        async for chunk in client.send_message(request):
+            collected += _extract_text(chunk)
+
+        return "\n".join(collected) if collected else "(no response)"
 
 
 class PlantOpsAgent:
-    """The orchestration logic, decoupled from A2A server plumbing so it's
-    independently testable — same principle as the leaf agents."""
+    """Orchestration logic, decoupled from A2A server plumbing."""
 
     def __init__(self):
         self.equipment_url = agent_url("EQUIPMENT_AGENT_PORT", "9995")
@@ -80,8 +93,6 @@ class PlantOpsAgent:
         self.supplier_url = agent_url("SUPPLIER_AGENT_PORT", "9993")
 
     async def handle_query(self, equipment_id: str, question: str) -> str:
-        # 1. Always ask EquipmentAgent first — this is the diagnosis step
-        #    every request needs.
         equipment_reply = await _call_agent(self.equipment_url, question)
 
         part_match = re.search(r"PART_NEEDED:\s*(.+)", equipment_reply)
@@ -90,8 +101,6 @@ class PlantOpsAgent:
             part_needed = part_match.group(1).strip()
         diagnosis_text = re.sub(r"PART_NEEDED:.*", "", equipment_reply).strip()
 
-        # 2. Extract a fault code from the question, if present, so we can
-        #    ask MaintenanceHistoryAgent something meaningful.
         fault_match = re.search(r"\b(E\d{2})\b", question, re.IGNORECASE)
         fault_code = fault_match.group(1).upper() if fault_match else None
 
@@ -100,15 +109,12 @@ class PlantOpsAgent:
             f"equipment_id={equipment_id}" + (f" fault_code={fault_code}" if fault_code else ""),
         )
 
-        # 3. Only call SupplierPartsAgent if the diagnosis actually implied
-        #    a part replacement — the real branching decision.
         supplier_reply = None
         if part_needed:
             part_number_match = re.search(r"\(?([A-Z]{2}-[A-Z0-9]+-\d+)\)?", part_needed)
             part_query = part_number_match.group(1) if part_number_match else part_needed
             supplier_reply = await _call_agent(self.supplier_url, part_query)
 
-        # 4. Synthesize one final answer.
         sections = [
             f"**Diagnosis (Equipment Agent):**\n{diagnosis_text}",
             f"**Maintenance history:**\n{history_reply}",
@@ -122,27 +128,25 @@ class PlantOpsAgent:
 
 
 class PlantOpsAgentExecutor(AgentExecutor):
-    """Exposes PlantOpsAgent itself as an A2A server, so any A2A-compatible
-    client (a chat UI, demo_client.py, etc.) can talk to it directly without
-    knowing the three agents behind it exist."""
-
     def __init__(self):
         self.agent = PlantOpsAgent()
 
     async def execute(self, context: RequestContext, event_queue: EventQueue) -> None:
         prompt = context.get_user_input()
-
         equip_match = re.search(r"\b([A-Z]-\d{2})\b", prompt)
         equipment_id = equip_match.group(1) if equip_match else "C-12"
 
         answer = await self.agent.handle_query(equipment_id, prompt)
-        await event_queue.enqueue_event(new_agent_text_message(answer))
+        await event_queue.enqueue_event(new_text_message(answer))
 
     async def cancel(self, context: RequestContext, event_queue: EventQueue) -> None:
         pass
 
 
-def build_agent_card() -> AgentCard:
+if __name__ == "__main__":
+    port = int(os.getenv("ORCHESTRATOR_PORT", "9990"))
+    base_url = agent_url("ORCHESTRATOR_PORT", "9990") + "/"
+
     skill = AgentSkill(
         id="plant_ops_query",
         name="Plant Operations Query",
@@ -153,26 +157,27 @@ def build_agent_card() -> AgentCard:
         tags=["industrial", "orchestrator", "plant-ops"],
         examples=["Compressor Unit C-12 just threw fault code E45, what's going on?"],
     )
-    return AgentCard(
+
+    agent_card = AgentCard(
         name="Plant Ops Agent",
         description="Orchestrates EquipmentAgent, MaintenanceHistoryAgent, and SupplierPartsAgent to answer plant maintenance questions.",
-        url=agent_url("ORCHESTRATOR_PORT", "9990") + "/",
         version="1.0.0",
-        defaultInputModes=["text"],
-        defaultOutputModes=["text"],
+        default_input_modes=["text"],
+        default_output_modes=["text"],
         capabilities=AgentCapabilities(streaming=False),
+        supported_interfaces=[
+            AgentInterface(url=base_url, protocol_binding="JSONRPC", protocol_version="1.0"),
+        ],
         skills=[skill],
     )
 
-
-if __name__ == "__main__":
     request_handler = DefaultRequestHandler(
+        agent_card=agent_card,
         agent_executor=PlantOpsAgentExecutor(),
         task_store=InMemoryTaskStore(),
     )
-    app = A2AStarletteApplication(agent_card=build_agent_card(), http_handler=request_handler)
 
-    import os
+    routes = create_agent_card_routes(agent_card) + create_jsonrpc_routes(request_handler, "/")
+    app = Starlette(routes=routes)
 
-    port = int(os.getenv("ORCHESTRATOR_PORT", "9990"))
-    uvicorn.run(app.build(), host="0.0.0.0", port=port)
+    uvicorn.run(app, host="0.0.0.0", port=port)
