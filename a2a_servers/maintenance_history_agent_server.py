@@ -44,7 +44,10 @@ class MaintenanceHistoryAgentExecutor(AgentExecutor):
             return
 
         equipment_id, fault_code = match.group(1), match.group(2)
-        result = self.agent.get_history(equipment_id, fault_code)
+        result = await self.agent.get_history(
+            equipment_id,
+            fault_code,
+        )
         await event_queue.enqueue_event(new_text_message(result["summary"]))
 
     async def cancel(self, context: RequestContext, event_queue: EventQueue) -> None:
