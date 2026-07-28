@@ -1,7 +1,7 @@
 """
 Wraps EquipmentAgent in the A2A protocol and serves it over HTTP.
-Rewritten for a2a-sdk 1.0.3+, which replaced the old A2AStarletteApplication
-class with separate route builders you mount onto a plain Starlette app.
+Using MAF's A2AExecutor - replaces the hand-written AgentExecutor/execute() method in original version of this file
+with MAF's pre-built adapter
 """
 
 import os
@@ -11,13 +11,11 @@ from pathlib import Path
 sys.path.append(str(Path(__file__).parent.parent))
 
 import uvicorn
-from a2a.server.agent_execution import AgentExecutor, RequestContext
-from a2a.server.events import EventQueue
 from a2a.server.request_handlers import DefaultRequestHandler
 from a2a.server.routes import create_agent_card_routes, create_jsonrpc_routes
 from a2a.server.tasks import InMemoryTaskStore
 from a2a.types import AgentCapabilities, AgentCard, AgentInterface, AgentSkill
-from a2a.helpers import new_text_message
+from agent_framework.a2a import A2AExecutor
 from starlette.applications import Starlette
 
 from agents.equipment_agent import EquipmentAgent
@@ -25,24 +23,11 @@ from helpers import agent_url, setup_env
 
 setup_env()
 
-
-class EquipmentAgentExecutor(AgentExecutor):
-    def __init__(self):
-        self.agent = EquipmentAgent()
-
-    async def execute(self, context: RequestContext, event_queue: EventQueue) -> None:
-        prompt = context.get_user_input()
-        result = self.agent.diagnose(prompt)
-        reply_text = result["answer"] + f"\n\nPART_NEEDED: {result['part_needed'] or 'none'}"
-        await event_queue.enqueue_event(new_text_message(reply_text))
-
-    async def cancel(self, context: RequestContext, event_queue: EventQueue) -> None:
-        pass
-
-
 if __name__ == "__main__":
     port = int(os.getenv("EQUIPMENT_AGENT_PORT", "9995"))
     base_url = agent_url("EQUIPMENT_AGENT_PORT", "9995") + "/"
+
+    equipment_agent = EquipmentAgent()
 
     skill = AgentSkill(
         id="diagnose_fault",
@@ -65,9 +50,12 @@ if __name__ == "__main__":
         skills=[skill],
     )
 
+    
+    executor = A2AExecutor(agent=equipment_agent.agent)
+
     request_handler = DefaultRequestHandler(
         agent_card=agent_card,
-        agent_executor=EquipmentAgentExecutor(),
+        agent_executor=executor,
         task_store=InMemoryTaskStore(),
     )
 
