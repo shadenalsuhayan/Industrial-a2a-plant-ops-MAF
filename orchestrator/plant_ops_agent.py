@@ -1,20 +1,13 @@
 """
 PlantOpsAgent — the orchestrator.
 
-This is the piece the course's multi-port .env hinted at but never built:
-an agent that is BOTH
-  (a) an A2A SERVER — a technician (or demo_client.py) can call it directly, and
-  (b) an A2A CLIENT — internally, it calls EquipmentAgent, then conditionally
-      calls MaintenanceHistoryAgent and/or SupplierPartsAgent based on what
-      EquipmentAgent's diagnosis actually says.
-
-That conditional branching — reading one agent's response before deciding
-whether to call the next — is the real "orchestration" logic, not just fan-out.
-
-PlantOpsAgent — the orchestrator.
-Rewritten for a2a-sdk 1.0.3+: server side uses route builders + plain
-Starlette (like the other three agents); client side uses create_client +
-new_text_message + protobuf Role/SendMessageRequest.
+Three roles at once:
+  (a) A2A SERVER — technicians (or demo_client.py) call it directly.
+  (b) A2A CLIENT — internally calls EquipmentAgent and MaintenanceHistoryAgent
+      over the network, via MAF's A2AAgent.
+  (c) A tool-using ChatAgent — check_part_availability is attached as a
+      local tool; the LLM itself decides whether the diagnosis implies a
+      part is needed and calls the tool accordingly (not a Python if-statement).
 """
 
 import os
@@ -24,107 +17,88 @@ from pathlib import Path
 
 sys.path.append(str(Path(__file__).parent.parent))
 
-import httpx
 import uvicorn
-from a2a.client import A2ACardResolver, ClientConfig, create_client
-from a2a.helpers import new_text_message
 from a2a.server.agent_execution import AgentExecutor, RequestContext
 from a2a.server.events import EventQueue
 from a2a.server.request_handlers import DefaultRequestHandler
 from a2a.server.routes import create_agent_card_routes, create_jsonrpc_routes
 from a2a.server.tasks import InMemoryTaskStore
 from a2a.types import AgentCapabilities, AgentCard, AgentInterface, AgentSkill
-from a2a.types.a2a_pb2 import Role, SendMessageRequest
+from a2a.helpers import new_text_message
 from starlette.applications import Starlette
 
+from agent_framework import Agent
+from agent_framework.a2a import A2AAgent
+from agent_framework.gemini import GeminiChatClient
+from dotenv import load_dotenv
+
+from agents.supplier_parts_tool import check_part_availability
 from helpers import agent_url, setup_env
-#reads .env file to know the ports of the three agents and the orchestrator itself
+
 setup_env()
+load_dotenv()
 
+ORCHESTRATOR_SYSTEM_PROMPT = """You are the Plant Ops orchestrator. You are
+given a technician's question, an Equipment Agent's diagnosis, and a
+Maintenance History Agent's analysis. Your job:
 
-def _extract_text(chunk) -> list[str]:
-    """Pulls plain text out of whatever kind of chunk send_message() yields
-    (a Task, a Message, a status update, or an artifact update)."""
-    texts = []
-    if chunk.HasField("task"):
-        task = chunk.task
-        if task.HasField("status") and task.status.HasField("message"):
-            texts += [p.text for p in task.status.message.parts if p.text]
-        for artifact in task.artifacts:
-            texts += [p.text for p in artifact.parts if p.text]
-    elif chunk.HasField("message"):
-        texts += [p.text for p in chunk.message.parts if p.text]
-    elif chunk.HasField("status_update"):
-        su = chunk.status_update
-        if su.status.HasField("message"):
-            texts += [p.text for p in su.status.message.parts if p.text]
-    elif chunk.HasField("artifact_update"):
-        texts += [p.text for p in chunk.artifact_update.artifact.parts if p.text]
-    return texts
+1. If the diagnosis clearly calls for a specific replacement part, call the
+   check_part_availability tool with that part's name or number BEFORE
+   writing your final answer.
+2. Write your final answer using EXACTLY this format, so it can be parsed
+   by a dashboard:
 
+**Diagnosis (Equipment Agent):**
+<diagnosis text>
 
-async def _call_agent(base_url: str, text: str) -> str:
-    """Generic A2A client call: discover the Agent Card, then send a message."""
-    async with httpx.AsyncClient(timeout=60) as httpx_client:
-        resolver = A2ACardResolver(httpx_client=httpx_client, base_url=base_url)
-        card = await resolver.get_agent_card()
+**Maintenance history:**
+<history text>
 
-        client = await create_client(
-            agent=card,
-            client_config=ClientConfig(streaming=False, httpx_client=httpx.AsyncClient(timeout=60)),
-        )
-
-        message = new_text_message(text, role=Role.ROLE_USER)
-        request = SendMessageRequest(message=message)
-
-        collected = []
-        async for chunk in client.send_message(request):
-            collected += _extract_text(chunk)
-
-        return "\n".join(collected) if collected else "(no response)"
-
+**Part availability:**
+<tool result, or "Not needed — diagnosis did not call for a part replacement.">
+"""
 
 class PlantOpsAgent:
     """Orchestration logic, decoupled from A2A server plumbing."""
 
-    def __init__(self):
+    def __init__(self, model: str = "gemini-3.5-flash"):
         self.equipment_url = agent_url("EQUIPMENT_AGENT_PORT", "9995")
         self.maintenance_url = agent_url("MAINTENANCE_AGENT_PORT", "9994")
-        self.supplier_url = agent_url("SUPPLIER_AGENT_PORT", "9993")
+
+        self.chat_client = GeminiChatClient(
+            api_key=os.getenv("GEMINI_API_KEY"),
+            model=model,
+        )
+        self.agent = Agent(
+            client=self.chat_client,
+            name="plant-ops-agent",
+            instructions=ORCHESTRATOR_SYSTEM_PROMPT,
+            tools=[check_part_availability],
+        )
 
     async def handle_query(self, equipment_id: str, question: str) -> str:
-        equipment_reply = await _call_agent(self.equipment_url, question)
-
-        part_match = re.search(r"PART_NEEDED:\s*(.+)", equipment_reply)
-        part_needed = None
-        if part_match and part_match.group(1).strip().lower() != "none":
-            part_needed = part_match.group(1).strip()
-        diagnosis_text = re.sub(r"PART_NEEDED:.*", "", equipment_reply).strip()
+        async with A2AAgent(url=self.equipment_url) as equipment_agent:
+            equipment_reply = await equipment_agent.run(question)
+        equipment_text = str(equipment_reply)
 
         fault_match = re.search(r"\b(E\d{2})\b", question, re.IGNORECASE)
         fault_code = fault_match.group(1).upper() if fault_match else None
 
-        history_reply = await _call_agent(
-            self.maintenance_url,
-            f"equipment_id={equipment_id}" + (f" fault_code={fault_code}" if fault_code else ""),
+        history_query = f"equipment_id={equipment_id}" + (
+            f" fault_code={fault_code}" if fault_code else ""
+        )
+        async with A2AAgent(url=self.maintenance_url) as maintenance_agent:
+            history_reply = await maintenance_agent.run(history_query)
+        history_text = str(history_reply)
+
+        combined_prompt = (
+            f"Technician question: {question}\n\n"
+            f"Equipment Agent diagnosis:\n{equipment_text}\n\n"
+            f"Maintenance History Agent analysis:\n{history_text}"
         )
 
-        supplier_reply = None
-        if part_needed:
-            part_number_match = re.search(r"\(?([A-Z]{2}-[A-Z0-9]+-\d+)\)?", part_needed)
-            part_query = part_number_match.group(1) if part_number_match else part_needed
-            supplier_reply = await _call_agent(self.supplier_url, part_query)
-
-        sections = [
-            f"**Diagnosis (Equipment Agent):**\n{diagnosis_text}",
-            f"**Maintenance history:**\n{history_reply}",
-        ]
-        if supplier_reply:
-            sections.append(f"**Part availability ({part_needed}):**\n{supplier_reply}")
-        else:
-            sections.append("**Part availability:** Not needed — diagnosis did not call for a part replacement.")
-
-        return "\n\n".join(sections)
+        response = await self.agent.run(combined_prompt)
+        return str(response)
 
 
 class PlantOpsAgentExecutor(AgentExecutor):
@@ -152,7 +126,7 @@ if __name__ == "__main__":
         name="Plant Operations Query",
         description=(
             "Answers a technician's equipment question by orchestrating diagnosis, "
-            "maintenance history, and parts availability across specialist agents."
+            "maintenance history, and parts availability across specialist agents/tools."
         ),
         tags=["industrial", "orchestrator", "plant-ops"],
         examples=["Compressor Unit C-12 just threw fault code E45, what's going on?"],
@@ -160,7 +134,7 @@ if __name__ == "__main__":
 
     agent_card = AgentCard(
         name="Plant Ops Agent",
-        description="Orchestrates EquipmentAgent, MaintenanceHistoryAgent, and SupplierPartsAgent to answer plant maintenance questions.",
+        description="Orchestrates EquipmentAgent, MaintenanceHistoryAgent, and a supplier-check tool to answer plant maintenance questions.",
         version="1.0.0",
         default_input_modes=["text"],
         default_output_modes=["text"],
